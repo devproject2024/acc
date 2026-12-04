@@ -200,6 +200,7 @@ internal sealed class DocumentEditor : DockPanel
         }, "Capture screen region into note & Saved Img");
         if (Uri.TryCreate(note.Source, UriKind.Absolute, out var source) && source.Scheme == "https")
             Button(actions, "Source Chat", () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(source.AbsoluteUri) { UseShellExecute = true }), "Open original ChatGPT thread");
+        Button(actions, "Export PDF", Print, "Export the exact rendered note as a PDF (choose Microsoft Print to PDF)");
         Button(actions, "Save", Save, "Save note · Ctrl+S");
 
         // --- Body Split: Document Outline (Left) + Paper Sheet (Center) ---
@@ -561,6 +562,50 @@ internal sealed class DocumentEditor : DockPanel
         stream.Position = 0;
         var copy = new FlowDocument { PageWidth = dialog.PrintableAreaWidth, PageHeight = dialog.PrintableAreaHeight, PagePadding = new Thickness(36), ColumnWidth = double.PositiveInfinity };
         new TextRange(copy.ContentStart, copy.ContentEnd).Load(stream, DataFormats.Rtf);
+        dialog.PrintDocument(((IDocumentPaginatorSource)copy).DocumentPaginator, title.Text);
+    }
+
+    private void AddImage(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes);
+        var source = new BitmapImage();
+        source.BeginInit(); source.StreamSource = stream; source.CacheOption = BitmapCacheOption.OnLoad; source.EndInit();
+        source.Freeze();
+        var image = new Image { Source = source, MaxWidth = 760, Stretch = Stretch.Uniform };
+        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+        new InlineUIContainer(image, editor.CaretPosition);
+        saveImage(bytes);
+        changed = true;
+        editor.Focus();
+    }
+
+    private void Print()
+    {
+        var dialog = new PrintDialog();
+        if (dialog.ShowDialog() != true) return;
+        using var stream = new MemoryStream();
+        new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd).Save(stream, DataFormats.Rtf);
+        stream.Position = 0;
+        var copy = new FlowDocument
+        {
+            PageWidth = dialog.PrintableAreaWidth,
+            PageHeight = dialog.PrintableAreaHeight,
+            PagePadding = new Thickness(44),
+            ColumnWidth = double.PositiveInfinity,
+            Background = Brushes.White,
+            Foreground = Brushes.Black,
+            FontFamily = new FontFamily(new Uri("pack://application:,,,/"), "./Fonts/#Inter"),
+            FontSize = 14
+        };
+        new TextRange(copy.ContentStart, copy.ContentEnd).Load(stream, DataFormats.Rtf);
+        // Add note title header at the top of the exported PDF
+        copy.Blocks.InsertBefore(copy.Blocks.FirstBlock, new Paragraph(new Run(title.Text))
+        {
+            FontSize = 24,
+            FontWeight = FontWeights.Bold,
+            Foreground = Brushes.Black,
+            Margin = new Thickness(0, 0, 0, 14)
+        });
         dialog.PrintDocument(((IDocumentPaginatorSource)copy).DocumentPaginator, title.Text);
     }
 }
