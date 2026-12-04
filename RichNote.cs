@@ -312,10 +312,23 @@ internal static class RichNote
                         bitmap.BeginInit();
                         bitmap.StreamSource = stream;
                         bitmap.CacheOption = BitmapCacheOption.OnLoad;
-                        bitmap.DecodePixelWidth = 960;
                         bitmap.EndInit();
-                        var image = new Image { Source = bitmap, Width = Math.Min(640, bitmap.Width), Stretch = Stretch.Uniform, ToolTip = alt + " · Click to enlarge", Cursor = System.Windows.Input.Cursors.Hand };
-                        image.MouseLeftButtonUp += (_, _) => new Window { Title = alt, Width = 1000, Height = 720, Content = new Image { Source = bitmap, Stretch = Stretch.Uniform } }.Show();
+                        bitmap.Freeze();
+                        var image = new Image
+                        {
+                            Source = bitmap,
+                            MaxWidth = 760,
+                            Stretch = Stretch.Uniform,
+                            ToolTip = alt + " · Click to enlarge",
+                            Cursor = System.Windows.Input.Cursors.Hand
+                        };
+                        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+                        image.MouseLeftButtonUp += (_, _) =>
+                        {
+                            var full = new Image { Source = bitmap, Stretch = Stretch.Uniform };
+                            RenderOptions.SetBitmapScalingMode(full, BitmapScalingMode.HighQuality);
+                            new Window { Title = alt, Width = 1100, Height = 760, Content = full }.Show();
+                        };
                         inlines.Add(new InlineUIContainer(image));
                         return;
                     }
