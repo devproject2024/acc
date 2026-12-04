@@ -56,17 +56,15 @@ internal static class RichNote
         var withBreaks = Regex.Replace(raw, @"</(p|div|h[1-6]|li|tr|article|section|pre|blockquote)>|<br\s*/?>", "\n", RegexOptions.IgnoreCase);
         var stripped = Regex.Replace(withBreaks, @"<[^>]+>", "");
         var decoded = WebUtility.HtmlDecode(stripped);
-        var lines = decoded.Split('\n');
         var added = false;
-        foreach (var line in lines)
+        foreach (var line in decoded.Split('\n'))
         {
             var trimmed = line.Trim();
             if (trimmed.Length == 0) continue;
             blocks.Add(new Paragraph(new Run(trimmed)) { Margin = new Thickness(0, 3, 0, 8) });
             added = true;
         }
-        if (!added)
-            blocks.Add(new Paragraph(new Run("Empty note.")));
+        if (!added) blocks.Add(new Paragraph(new Run("Empty note.")));
     }
 
     private static void AddBlocks(BlockCollection blocks, XElement element)
@@ -97,6 +95,36 @@ internal static class RichNote
         {
             case "ul":
             case "ol":
+                // Render ChatGPT Pre-entry Checklists as real clickable WPF CheckBoxes
+                var isChecklist = ((string?)child.Attribute("data-checklist") == "true") ||
+                                  child.Elements("li").Any(li => li.Attribute("data-checked") is not null);
+                if (isChecklist)
+                {
+                    var checklistSection = new Section
+                    {
+                        Padding = new Thickness(14, 10, 14, 10),
+                        Margin = new Thickness(0, 6, 0, 14),
+                        Background = new SolidColorBrush(Color.FromArgb(18, 124, 58, 237)),
+                        BorderBrush = new SolidColorBrush(Color.FromArgb(90, 139, 92, 246)),
+                        BorderThickness = new Thickness(1)
+                    };
+                    foreach (var entry in child.Elements("li"))
+                    {
+                        var isChecked = string.Equals((string?)entry.Attribute("data-checked"), "true", StringComparison.OrdinalIgnoreCase);
+                        var cb = new CheckBox
+                        {
+                            IsChecked = isChecked,
+                            Content = new TextBlock { Text = entry.Value.Trim(), TextWrapping = TextWrapping.Wrap, FontSize = 14 },
+                            Margin = new Thickness(0, 2, 0, 4)
+                        };
+                        var p = new Paragraph { Margin = new Thickness(0, 2, 0, 4) };
+                        p.Inlines.Add(new InlineUIContainer(cb));
+                        checklistSection.Blocks.Add(p);
+                    }
+                    blocks.Add(checklistSection);
+                    break;
+                }
+
                 var list = new List { MarkerStyle = child.Name.LocalName == "ol" ? TextMarkerStyle.Decimal : TextMarkerStyle.Disc, Margin = new Thickness(0, 4, 0, 12) };
                 foreach (var entry in child.Elements("li"))
                 {
@@ -106,12 +134,15 @@ internal static class RichNote
                 }
                 blocks.Add(list);
                 break;
+
             case "table":
                 var table = new Table { CellSpacing = 0, Margin = new Thickness(0, 8, 0, 16) };
                 var group = new TableRowGroup();
+                var rowIndex = 0;
                 foreach (var row in child.Descendants("tr"))
                 {
                     var tableRow = new TableRow();
+                    var isAltRow = rowIndex > 0 && rowIndex % 2 == 0;
                     foreach (var entry in row.Elements().Where(e => e.Name.LocalName is "td" or "th"))
                     {
                         var cell = new TableCell
@@ -123,27 +154,49 @@ internal static class RichNote
                         if (entry.Name.LocalName == "th")
                         {
                             cell.FontWeight = FontWeights.SemiBold;
-                            cell.Background = new SolidColorBrush(Color.FromArgb(30, 110, 86, 207));
+                            cell.Background = new SolidColorBrush(Color.FromArgb(38, 124, 58, 237));
+                        }
+                        else if (isAltRow)
+                        {
+                            cell.Background = new SolidColorBrush(Color.FromArgb(14, 124, 58, 237));
                         }
                         AddBlocks(cell.Blocks, entry);
                         tableRow.Cells.Add(cell);
                     }
                     group.Rows.Add(tableRow);
+                    rowIndex++;
                 }
                 table.RowGroups.Add(group);
                 blocks.Add(table);
                 break;
+
             case "pre":
-                blocks.Add(new Paragraph(new Run(child.Value))
+                var lang = ((string?)child.Attribute("data-lang") ?? (string?)child.Attribute("data-language") ?? "CODE").ToUpperInvariant();
+                var codeSection = new Section
+                {
+                    Background = new SolidColorBrush(Color.FromRgb(26, 24, 34)),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(64, 58, 84)),
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(14, 10, 14, 14),
+                    Margin = new Thickness(0, 10, 0, 16)
+                };
+                codeSection.Blocks.Add(new Paragraph(new Run(lang))
+                {
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = new SolidColorBrush(Color.FromRgb(167, 139, 250)),
+                    Margin = new Thickness(0, 0, 0, 8)
+                });
+                codeSection.Blocks.Add(new Paragraph(new Run(child.Value))
                 {
                     FontFamily = new FontFamily(new Uri("pack://application:,,,/"), "./Fonts/#JetBrains Mono"),
                     FontSize = 13.5,
                     Foreground = new SolidColorBrush(Color.FromRgb(244, 244, 248)),
-                    Background = new SolidColorBrush(Color.FromRgb(30, 28, 38)),
-                    Padding = new Thickness(16),
-                    Margin = new Thickness(0, 10, 0, 16)
+                    Margin = new Thickness(0)
                 });
+                blocks.Add(codeSection);
                 break;
+
             case "article":
             case "section":
             case "div":
@@ -158,34 +211,62 @@ internal static class RichNote
                     section.BorderThickness = new Thickness(3, 0, 0, 0);
                     if (role == "user")
                     {
-                        section.Background = new SolidColorBrush(Color.FromArgb(20, 99, 102, 241));
-                        section.BorderBrush = new SolidColorBrush(Color.FromRgb(99, 102, 241));
-                        section.Blocks.Add(new Paragraph(new Run("YOU")) { FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(99, 102, 241)), Margin = new Thickness(0, 0, 0, 6) });
+                        section.Background = new SolidColorBrush(Color.FromArgb(24, 59, 130, 246));
+                        section.BorderBrush = new SolidColorBrush(Color.FromRgb(59, 130, 246));
+                        section.Blocks.Add(new Paragraph(new Run("YOU")) { FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(96, 165, 250)), Margin = new Thickness(0, 0, 0, 6) });
                     }
                     else if (role == "assistant")
                     {
                         section.BorderBrush = new SolidColorBrush(Color.FromRgb(139, 92, 246));
-                        section.Blocks.Add(new Paragraph(new Run("CHATGPT")) { FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(124, 58, 237)), Margin = new Thickness(0, 0, 0, 6) });
+                        section.Blocks.Add(new Paragraph(new Run("CHATGPT")) { FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(167, 139, 250)), Margin = new Thickness(0, 0, 0, 6) });
                     }
                 }
-                if ((string?)child.Attribute("data-callout") == "true")
+                if ((string?)child.Attribute("data-math") == "true")
+                {
+                    section.Padding = new Thickness(14, 10, 14, 10);
+                    section.Margin = new Thickness(0, 8, 0, 14);
+                    section.Background = new SolidColorBrush(Color.FromArgb(20, 99, 102, 241));
+                    section.BorderBrush = new SolidColorBrush(Color.FromArgb(80, 99, 102, 241));
+                    section.BorderThickness = new Thickness(1);
+                    section.FontFamily = new FontFamily(new Uri("pack://application:,,,/"), "./Fonts/#JetBrains Mono");
+                }
+                else if ((string?)child.Attribute("data-callout") == "true" || (string?)child.Attribute("data-widget") == "quiz")
                 {
                     section.Padding = new Thickness(14);
                     section.Margin = new Thickness(0, 8, 0, 14);
                     section.Background = new SolidColorBrush(Color.FromArgb(22, 124, 58, 237));
                     section.BorderBrush = new SolidColorBrush(Color.FromRgb(139, 92, 246));
                     section.BorderThickness = new Thickness(1);
+                    if ((string?)child.Attribute("data-widget") == "quiz")
+                    {
+                        section.Blocks.Add(new Paragraph(new Run("QUIZ / INTERACTIVE CHECK"))
+                        {
+                            FontSize = 10.5,
+                            FontWeight = FontWeights.Bold,
+                            Foreground = new SolidColorBrush(Color.FromRgb(167, 139, 250)),
+                            Margin = new Thickness(0, 0, 0, 6)
+                        });
+                    }
                 }
                 if (child.Name.LocalName == "blockquote")
                 {
-                    section.Padding = new Thickness(12, 2, 0, 2);
-                    section.Margin = new Thickness(0, 6, 0, 12);
-                    section.BorderBrush = new SolidColorBrush(Color.FromRgb(124, 58, 237));
-                    section.BorderThickness = new Thickness(2.5, 0, 0, 0);
+                    section.Padding = new Thickness(14, 10, 14, 10);
+                    section.Margin = new Thickness(0, 8, 0, 14);
+                    section.Background = new SolidColorBrush(Color.FromArgb(18, 234, 40, 4));
+                    section.BorderBrush = new SolidColorBrush(Color.FromRgb(234, 40, 4));
+                    section.BorderThickness = new Thickness(3, 0, 0, 0);
+                }
+                if (child.Name.LocalName == "figure")
+                {
+                    section.Padding = new Thickness(12);
+                    section.Margin = new Thickness(0, 8, 0, 14);
+                    section.BorderBrush = new SolidColorBrush(Color.FromArgb(70, 160, 150, 180));
+                    section.BorderThickness = new Thickness(1);
                 }
                 AddBlocks(section.Blocks, child);
                 blocks.Add(section);
                 break;
+
             default:
                 var paragraph = new Paragraph { Margin = new Thickness(0, 3, 0, 10) };
                 if (child.Name.LocalName is "h1" or "h2" or "h3" or "h4")
@@ -212,7 +293,7 @@ internal static class RichNote
                 return;
             case "img":
                 var src = (string?)element.Attribute("src") ?? "";
-                var alt = (string?)element.Attribute("alt") ?? "Image";
+                var alt = (string?)element.Attribute("alt") ?? "Chart / Diagram";
                 var separator = src.IndexOf(',');
                 if (separator > 0 && src[..separator] is "data:image/png;base64" or "data:image/jpeg;base64" or "data:image/webp;base64" &&
                     src.Length < 10_000_000)
@@ -243,12 +324,17 @@ internal static class RichNote
                     "u" => new Underline(),
                     "s" or "del" or "strike" => new Span { TextDecorations = TextDecorations.Strikethrough },
                     "mark" => new Span { Background = new SolidColorBrush(Color.FromRgb(233, 213, 255)), Foreground = new SolidColorBrush(Color.FromRgb(46, 16, 101)) },
-                    "code" => new Span { FontFamily = new FontFamily("Consolas"), Background = new SolidColorBrush(Color.FromArgb(24, 124, 58, 237)) },
+                    "code" => new Span { FontFamily = new FontFamily("Consolas"), Background = new SolidColorBrush(Color.FromArgb(28, 124, 58, 237)) },
                     _ => new Span()
                 };
                 if (element.Name.LocalName == "a" && Uri.TryCreate((string?)element.Attribute("href"), UriKind.Absolute, out var url) && url.Scheme is "http" or "https")
                 {
                     var link = new Hyperlink { NavigateUri = url };
+                    if ((string?)element.Attribute("data-citation") == "true")
+                    {
+                        link.Background = new SolidColorBrush(Color.FromArgb(30, 124, 58, 237));
+                        link.FontSize = 12;
+                    }
                     link.RequestNavigate += (_, args) =>
                     {
                         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
