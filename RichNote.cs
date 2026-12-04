@@ -59,24 +59,32 @@ internal static class RichNote
     private static bool LooksLikeXml(string text)
     {
         var trimmed = text.TrimStart();
-        return trimmed.StartsWith("<doc", StringComparison.OrdinalIgnoreCase)
+        return trimmed.StartsWith("<notes", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("<doc", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("<article", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("<div", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("<section", StringComparison.OrdinalIgnoreCase);
+            || trimmed.StartsWith("<section", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("<p", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("<h1", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("<h2", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("<table", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("<pre", StringComparison.OrdinalIgnoreCase);    
     }
 
     private static string SanitizeXml(string raw)
     {
-        var s = Regex.Replace(raw, @"[\x00-\x08\x0B\x0C\x0E-\x1F]", "");
-        // Strip unrendered ChatGPT widget DSL tags if any leaked into text
-        s = Regex.Replace(s, @"</?(?:card|box|row|col|spacer|popover|popover-trigger|popover-content|stack|badge|pill|caption|icon|slider|knob)\b[^>]*>", "", RegexOptions.IgnoreCase);
-        // Self-close common HTML void tags
-        s = Regex.Replace(s, @"<(br|hr|img|input)(\s[^>]*)?(?<!/)>", "<$1$2/>", RegexOptions.IgnoreCase);
-        // Escape stray ampersands not part of a valid XML entity
-        s = Regex.Replace(s, @"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)", "&amp;");
-        if (!s.TrimStart().StartsWith("<doc", StringComparison.OrdinalIgnoreCase))
-            s = $"<doc>{s}</doc>";
-        return s;
+            var s = Regex.Replace(raw, @"[\x00-\x08\x0B\x0C\x0E-\x1F]", "");
+            // Strip unrendered ChatGPT widget DSL tags if any leaked into text
+            s = Regex.Replace(s, @"</?(?:card|box|row|col|spacer|popover|popover-trigger|popover-content|stack|badge|pill|caption|icon|slider|knob)\b[^>]*>", "", RegexOptions.IgnoreCase);
+            // Self-close common HTML void tags
+            s = Regex.Replace(s, @"<(br|hr|img|input)(\s[^>]*)?(?<!/)>", "<$1$2/>", RegexOptions.IgnoreCase);
+            // Escape stray ampersands not part of a valid XML entity
+            s = Regex.Replace(s, @"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)", "&amp;");
+            var trimmed = s.TrimStart();
+            if (!trimmed.StartsWith("<notes", StringComparison.OrdinalIgnoreCase)
+                && !trimmed.StartsWith("<doc", StringComparison.OrdinalIgnoreCase))
+                s = $"<doc>{s}</doc>";
+            return s;
     }
 
     private static string StripRawTags(string raw) =>
