@@ -39,7 +39,6 @@ internal static class DesktopSmoke
         if (!store.Notes().Any(item => item.Id == note.Id && item.Body.StartsWith("rtf:v1:"))) throw new Exception("Rich note persistence failed");
         var window = new MainWindow(startBridge: false);
         window.Show();
-        store.DeleteNote(note.Id);
         var navigate = typeof(MainWindow).GetMethod("Navigate", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var theme = typeof(MainWindow).GetMethod("ApplyTheme", BindingFlags.NonPublic | BindingFlags.Instance)!;
         foreach (var name in new[] { "Notatify Light", "Warm Cream", "Dark", "Midnight Slate" })
@@ -53,6 +52,7 @@ internal static class DesktopSmoke
             }
         }
         window.Close();
+        store.DeleteNote(note.Id);
     }
 
     private static System.Collections.Generic.IEnumerable<DependencyObject> Descendants(DependencyObject parent)
