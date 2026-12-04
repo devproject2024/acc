@@ -1,0 +1,31 @@
+name: Windows verification
+on: [push, workflow_dispatch]
+jobs:
+  desktop:
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish native Windows app
+        run: dotnet publish TradingWorkspace.csproj -c Release -r win-x64 --self-contained true -o publish
+      - name: Verify rich editor, storage, themes and page layout on Windows
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath .\publish\TradingWorkspace.exe -ArgumentList '--smoke-test' -PassThru
+          if (-not $process.WaitForExit(120000)) { $process.Kill(); throw 'Desktop smoke test timed out' }
+          if ($process.ExitCode -ne 0) {
+            Get-Content "$env:TEMP\TradingWorkspace-smoke-error.txt" -ErrorAction SilentlyContinue
+            throw "Desktop smoke test failed ($($process.ExitCode))"
+          }
+      - name: Publish Windows release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content TradingWorkspace.csproj -Raw)).Project.PropertyGroup.Version
+          gh release create "v$version" ./publish/TradingWorkspace.exe --target "${{ github.sha }}" --title "Trading Workspace for Windows $version" --notes 'Download TradingWorkspace.exe and run it on Windows x64.'
