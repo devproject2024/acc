@@ -2,12 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
-using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Xml;
@@ -17,99 +15,116 @@ namespace TradingWorkspace;
 
 internal static class RichNote
 {
-    private static readonly FontFamily MonoFont = new("Consolas");
-
-    public static FlowDocument Render(string input)
+    // IMPORTANT: Never use Color.FromArgb with alpha < 255 in FlowDocument!
+    // WPF DataFormats.Rtf strips alpha channels during save/load & PDF Print(),
+    // turning faint translucent tints into solid dark/bright colors.
+    // All brushes below use pure opaque Color.FromRgb values.
+    private static SolidColorBrush Brush(byte r, byte g, byte b)
     {
-        var doc = new FlowDocument { FontSize = 15, PagePadding = new Thickness(0) };
-        if (string.IsNullOrWhiteSpace(input)) return doc;
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
 
-        try
+    private static readonly SolidColorBrush InkPrimary = Brush(15, 23, 42);       // #0F172A
+    private static readonly SolidColorBrush InkSecondary = Brush(71, 85, 105);    // #475569
+    private static readonly SolidColorBrush InkIndigo = Brush(55, 48, 163);       // #3730A3
+    private static readonly SolidColorBrush InkViolet = Brush(109, 40, 217);      // #6D28D9
+    private static readonly SolidColorBrush InkSuccess = Brush(21, 128, 61);      // #15803D
+
+    private static readonly SolidColorBrush SurfaceCard = Brush(248, 250, 252);   // #F8FAFC
+    private static readonly SolidColorBrush SurfaceHeader = Brush(238, 242, 255); // #EEF2FF
+    private static readonly SolidColorBrush SurfaceMath = Brush(245, 243, 255);   // #F5F3FF
+    private static readonly SolidColorBrush SurfaceCode = Brush(241, 245, 249);   // #F1F5F9
+    private static readonly SolidColorBrush SurfaceMark = Brush(254, 240, 138);   // #FEF08A
+    private static readonly SolidColorBrush SurfaceWhite = Brush(255, 255, 255);  // #FFFFFF
+
+    private static readonly SolidColorBrush BorderSubtle = Brush(203, 213, 225);  // #CBD5E1
+    private static readonly SolidColorBrush BorderIndigo = Brush(99, 102, 241);   // #6366F1
+    private static readonly SolidColorBrush BorderViolet = Brush(167, 139, 250);  // #A78BFA
+
+    private static readonly FontFamily CodeFont = new("Consolas, Courier New");
+    private static readonly FontFamily MathFont = new("Cambria Math, Segoe UI");
+
+    public static FlowDocument Render(string content)
+    {
+        var doc = new FlowDocument
         {
-            var xml = LooksLikeXml(input) ? SanitizeXml(input) : MarkdownToXml(input);
-            using var sr = new StringReader(xml);
-            using var reader = XmlReader.Create(sr, new XmlReaderSettings
-            {
-                DtdProcessing = DtdProcessing.Prohibit,
-                MaxCharactersInDocument = 24_000_000
-            });
-            var root = XElement.Load(reader, LoadOptions.PreserveWhitespace);
-            if (root.Descendants().Any(e => e.Ancestors().Skip(200).Any()))
-                throw new XmlException("Imported content is nested too deeply.");
-            AddBlocks(doc.Blocks, root);
-        }
-        catch
+            FontSize = 14.5,
+            LineHeight = 22,
+            PagePadding = new Thickness(0)
+        };
+
+        if (string.IsNullOrWhiteSpace(content))
+            return doc;
+
+        var trimmed = content.Trim();
+        if (LooksLikeXml(trimmed))
         {
-            doc.Blocks.Clear();
             try
             {
-                var fallbackXml = MarkdownToXml(StripRawTags(input));
-                using var sr = new StringReader(fallbackXml);
-                using var reader = XmlReader.Create(sr, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
-                AddBlocks(doc.Blocks, XElement.Load(reader, LoadOptions.PreserveWhitespace));
+                var cleanXml = SanitizeXml(trimmed);
+                using var input = new StringReader(cleanXml);
+                using var reader = XmlReader.Create(input, new XmlReaderSettings
+                {
+                    DtdProcessing = DtdProcessing.Prohibit,
+                    MaxCharactersInDocument = 32_000_000
+                });
+                var root = XElement.Load(reader, LoadOptions.PreserveWhitespace);
+                if (root.Descendants().Any(element => element.Ancestors().Skip(220).Any()))
+                    throw new XmlException("Imported content is nested too deeply.");
+                AddBlocks(doc.Blocks, root);
+                if (doc.Blocks.Count > 0)
+                    return doc;
             }
-            catch
+            catch (XmlException)
             {
-                doc.Blocks.Add(new Paragraph(new Run(input)) { Margin = new Thickness(0, 4, 0, 8) });
+                doc.Blocks.Clear();
             }
         }
+
+        RenderMarkdown(doc.Blocks, trimmed);
         return doc;
     }
 
     private static bool LooksLikeXml(string text)
     {
-        var trimmed = text.TrimStart();
-        return trimmed.StartsWith("<notes", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("<doc", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("<article", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("<div", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("<section", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("<p", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("<h1", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("<h2", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("<table", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("<pre", StringComparison.OrdinalIgnoreCase);    
+        if (!text.StartsWith('<')) return false;
+        return Regex.IsMatch(
+            text,
+            @"^<(?:notes|article|section|div|p|h[1-6]|ul|ol|table|pre|blockquote|figure|img)\b",
+            RegexOptions.IgnoreCase);
     }
 
-    private static string SanitizeXml(string raw)
+    private static string SanitizeXml(string xml)
     {
-            var s = Regex.Replace(raw, @"[\x00-\x08\x0B\x0C\x0E-\x1F]", "");
-            // Strip unrendered ChatGPT widget DSL tags if any leaked into text
-            s = Regex.Replace(s, @"</?(?:card|box|row|col|spacer|popover|popover-trigger|popover-content|stack|badge|pill|caption|icon|slider|knob)\b[^>]*>", "", RegexOptions.IgnoreCase);
-            // Self-close common HTML void tags
-            s = Regex.Replace(s, @"<(br|hr|img|input)(\s[^>]*)?(?<!/)>", "<$1$2/>", RegexOptions.IgnoreCase);
-            // Escape stray ampersands not part of a valid XML entity
-            s = Regex.Replace(s, @"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)", "&amp;");
-            var trimmed = s.TrimStart();
-            if (!trimmed.StartsWith("<notes", StringComparison.OrdinalIgnoreCase)
-                && !trimmed.StartsWith("<doc", StringComparison.OrdinalIgnoreCase))
-                s = $"<doc>{s}</doc>";
-            return s;
+        var cleaned = Regex.Replace(xml, @"[\x00-\x08\x0B\x0C\x0E-\x1F]", "");
+        // Fix any unescaped ampersands that are not valid XML entities
+        cleaned = Regex.Replace(cleaned, @"&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)", "&amp;");
+        return cleaned;
     }
 
-    private static string StripRawTags(string raw) =>
-        Regex.Replace(raw, @"<[^>]+>", " ").Trim();
-
-    // -------------------------------------------------------------------------
-    // Block Renderer
-    // -------------------------------------------------------------------------
     private static void AddBlocks(BlockCollection blocks, XElement element)
     {
         Paragraph? paragraph = null;
         foreach (var node in element.Nodes())
         {
             if (node is XElement child && child.Name.LocalName is
-                "article" or "section" or "div" or "p" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6"
-                or "pre" or "blockquote" or "ul" or "ol" or "table" or "hr" or "figure" or "details" or "dl")
+                "notes" or "article" or "section" or "div" or "p" or "h1" or "h2" or "h3"
+                or "h4" or "h5" or "h6" or "pre" or "blockquote" or "ul" or "ol" or "table"
+                or "hr" or "figure")
             {
                 paragraph = null;
                 AddBlock(blocks, child);
                 continue;
             }
-            if (paragraph is null && node is XText text && string.IsNullOrWhiteSpace(text.Value)) continue;
+
+            if (paragraph is null && node is XText text && string.IsNullOrWhiteSpace(text.Value))
+                continue;
+
             if (paragraph is null)
             {
-                paragraph = new Paragraph { Margin = new Thickness(0, 3, 0, 10) };
+                paragraph = new Paragraph { Margin = new Thickness(0, 3, 0, 8) };
                 blocks.Add(paragraph);
             }
             AddInline(paragraph.Inlines, node);
@@ -120,59 +135,13 @@ internal static class RichNote
     {
         switch (child.Name.LocalName)
         {
-            case "hr":
-                blocks.Add(new BlockUIContainer(new Border
-                {
-                    Height = 1,
-                    Background = new SolidColorBrush(Color.FromArgb(90, 148, 163, 184)),
-                    Margin = new Thickness(0, 10, 0, 14)
-                }) { Margin = new Thickness(0) });
+            case "notes":
+                AddBlocks(blocks, child);
                 break;
 
             case "ul":
             case "ol":
-                if ((string?)child.Attribute("data-checklist") == "true")
-                {
-                    RenderChecklist(blocks, child);
-                    break;
-                }
-                var list = new List
-                {
-                    MarkerStyle = child.Name.LocalName == "ol" ? TextMarkerStyle.Decimal : TextMarkerStyle.Disc,
-                    Margin = new Thickness(0, 4, 0, 12),
-                    Padding = new Thickness(22, 0, 0, 0)
-                };
-                foreach (var entry in child.Elements("li"))
-                {
-                    var item = new ListItem();
-                    AddBlocks(item.Blocks, entry);
-                    list.ListItems.Add(item);
-                }
-                blocks.Add(list);
-                break;
-
-            case "dl":
-                var dlSection = new Section { Margin = new Thickness(0, 6, 0, 12) };
-                foreach (var item in child.Elements())
-                {
-                    if (item.Name.LocalName == "dt")
-                    {
-                        var dt = new Paragraph { FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 2) };
-                        foreach (var n in item.Nodes()) AddInline(dt.Inlines, n);
-                        dlSection.Blocks.Add(dt);
-                    }
-                    else if (item.Name.LocalName == "dd")
-                    {
-                        var dd = new Paragraph { Margin = new Thickness(18, 0, 0, 6) };
-                        foreach (var n in item.Nodes()) AddInline(dd.Inlines, n);
-                        dlSection.Blocks.Add(dd);
-                    }
-                }
-                blocks.Add(dlSection);
-                break;
-
-            case "details":
-                RenderDetails(blocks, child);
+                RenderList(blocks, child);
                 break;
 
             case "table":
@@ -180,331 +149,324 @@ internal static class RichNote
                 break;
 
             case "pre":
-                RenderCodeBlock(blocks, child);
+                RenderCodeBlock(blocks, child.Value, (string?)child.Attribute("data-lang") ?? "");
+                break;
+
+            case "blockquote":
+                RenderBox(blocks, child, SurfaceCard, BorderIndigo, new Thickness(3, 0, 0, 0), italic: true);
+                break;
+
+            case "hr":
+                blocks.Add(new Paragraph(new Run("────────────────────────────────────────"))
+                {
+                    Foreground = BorderSubtle,
+                    FontSize = 11,
+                    Margin = new Thickness(0, 8, 0, 10)
+                });
                 break;
 
             case "article":
-            case "section":
-            case "div":
-            case "figure":
-            case "blockquote":
-                RenderContainer(blocks, child);
+                RenderArticle(blocks, child);
                 break;
 
-            case "h1" or "h2" or "h3" or "h4" or "h5" or "h6":
+            case "div":
+                if ((string?)child.Attribute("data-math") == "true")
+                {
+                    RenderMathBox(blocks, child.Value);
+                }
+                else if ((string?)child.Attribute("data-callout") == "true")
+                {
+                    RenderBox(blocks, child, SurfaceCard, BorderSubtle, new Thickness(1), italic: false, leftAccent: BorderIndigo);
+                }
+                else
+                {
+                    AddBlocks(blocks, child);
+                }
+                break;
+
+            case "section":
+            case "figure":
+                AddBlocks(blocks, child);
+                break;
+
+            case "h1":
+            case "h2":
+            case "h3":
+            case "h4":
+            case "h5":
+            case "h6":
                 var heading = new Paragraph
                 {
                     FontWeight = FontWeights.SemiBold,
                     FontSize = child.Name.LocalName switch
                     {
-                        "h1" => 26,
-                        "h2" => 21,
-                        "h3" => 17.5,
-                        "h4" => 15.5,
-                        "h5" => 14.5,
-                        _ => 13.5
+                        "h1" => 24,
+                        "h2" => 19.5,
+                        "h3" => 16.5,
+                        _ => 15
                     },
-                    Margin = child.Name.LocalName is "h1" or "h2"
-                        ? new Thickness(0, 16, 0, 8)
-                        : new Thickness(0, 12, 0, 6)
+                    Margin = child.Name.LocalName switch
+                    {
+                        "h1" => new Thickness(0, 16, 0, 8),
+                        "h2" => new Thickness(0, 14, 0, 6),
+                        _ => new Thickness(0, 10, 0, 5)
+                    }
                 };
-                if (child.Name.LocalName is "h1" or "h2")
-                {
-                    heading.BorderBrush = new SolidColorBrush(Color.FromArgb(60, 148, 163, 184));
-                    heading.BorderThickness = new Thickness(0, 0, 0, 1);
-                    heading.Padding = new Thickness(0, 0, 0, 4);
-                }
-                foreach (var n in child.Nodes()) AddInline(heading.Inlines, n);
+                foreach (var node in child.Nodes()) AddInline(heading.Inlines, node);
                 blocks.Add(heading);
                 break;
 
             default:
-                var p = new Paragraph { Margin = new Thickness(0, 3, 0, 10), LineHeight = 23 };
-                foreach (var n in child.Nodes()) AddInline(p.Inlines, n);
-                blocks.Add(p);
+                var p = new Paragraph { Margin = new Thickness(0, 3, 0, 9) };
+                foreach (var node in child.Nodes()) AddInline(p.Inlines, node);
+                if (p.Inlines.Count > 0)
+                    blocks.Add(p);
                 break;
         }
     }
 
-    private static void RenderChecklist(BlockCollection blocks, XElement ul)
+    private static void RenderArticle(BlockCollection blocks, XElement article)
     {
-        var section = new Section { Margin = new Thickness(0, 4, 0, 12) };
-        foreach (var li in ul.Elements("li"))
+        var role = ((string?)article.Attribute("data-role") ?? "").ToLowerInvariant();
+        if (role is "user" or "assistant")
         {
-            var isChecked = string.Equals((string?)li.Attribute("data-checked"), "true", StringComparison.OrdinalIgnoreCase);
-            var labelText = li.Value.Trim();
-            var cb = new CheckBox
+            var label = role == "user" ? "YOU" : "CHATGPT";
+            var accent = role == "user" ? InkIndigo : InkViolet;
+            var header = new Paragraph(new Run(label))
             {
-                IsChecked = isChecked,
-                Content = new TextBlock { Text = labelText, TextWrapping = TextWrapping.Wrap },
-                Margin = new Thickness(4, 3, 0, 3),
-                VerticalContentAlignment = VerticalAlignment.Center
+                FontSize = 11,
+                FontWeight = FontWeights.Bold,
+                Foreground = accent,
+                Margin = new Thickness(0, 14, 0, 4)
             };
-            section.Blocks.Add(new BlockUIContainer(cb) { Margin = new Thickness(0, 1, 0, 1) });
+            blocks.Add(header);
         }
-        blocks.Add(section);
+
+        AddBlocks(blocks, article);
     }
 
-    private static void RenderDetails(BlockCollection blocks, XElement details)
+    private static void RenderList(BlockCollection blocks, XElement listEl)
     {
-        var summaryEl = details.Element("summary");
-        var headerText = summaryEl?.Value.Trim() ?? "Details";
-        var bodyStack = new StackPanel { Margin = new Thickness(8, 6, 4, 4) };
-        foreach (var node in details.Nodes())
+        var isChecklist = (string?)listEl.Attribute("data-checklist") == "true";
+        if (isChecklist)
         {
-            if (node == summaryEl) continue;
-            var txt = node is XElement el ? el.Value.Trim() : (node as XText)?.Value.Trim() ?? "";
-            if (!string.IsNullOrWhiteSpace(txt))
+            foreach (var entry in listEl.Elements("li"))
             {
-                bodyStack.Children.Add(new TextBlock
+                var isChecked = (string?)entry.Attribute("data-checked") == "true";
+                var p = new Paragraph { Margin = new Thickness(8, 2, 0, 4) };
+                p.Inlines.Add(new Run(isChecked ? "☑ " : "☐ ")
                 {
-                    Text = txt,
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(0, 2, 0, 4)
+                    FontWeight = FontWeights.Bold,
+                    Foreground = isChecked ? InkSuccess : InkSecondary
                 });
+                foreach (var node in entry.Nodes()) AddInline(p.Inlines, node);
+                blocks.Add(p);
             }
+            return;
         }
-        var expander = new Expander
+
+        var list = new List
         {
-            Header = new TextBlock { Text = headerText, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap },
-            Content = bodyStack,
-            IsExpanded = true,
-            Padding = new Thickness(10, 6, 10, 8),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(90, 148, 163, 184)),
-            BorderThickness = new Thickness(1),
-            Background = new SolidColorBrush(Color.FromArgb(14, 148, 163, 184))
+            MarkerStyle = listEl.Name.LocalName == "ol" ? TextMarkerStyle.Decimal : TextMarkerStyle.Disc,
+            Margin = new Thickness(18, 4, 0, 10)
         };
-        blocks.Add(new BlockUIContainer(expander) { Margin = new Thickness(0, 6, 0, 12) });
+        foreach (var entry in listEl.Elements("li"))
+        {
+            var item = new ListItem();
+            AddBlocks(item.Blocks, entry);
+            list.ListItems.Add(item);
+        }
+        if (list.ListItems.Count > 0)
+            blocks.Add(list);
     }
 
     private static void RenderTable(BlockCollection blocks, XElement tableEl)
     {
-        var table = new Table { CellSpacing = 0, Margin = new Thickness(0, 8, 0, 16) };
-        var group = new TableRowGroup();
-        var rowIndex = 0;
+        var table = new Table
+        {
+            CellSpacing = 0,
+            Margin = new Thickness(0, 8, 0, 14),
+            BorderThickness = new Thickness(0.75),
+            BorderBrush = BorderSubtle
+        };
 
+        var group = new TableRowGroup();
+        int rowIndex = 0;
         foreach (var row in tableEl.Descendants("tr"))
         {
             var tableRow = new TableRow();
-            var isAlt = rowIndex > 0 && rowIndex % 2 == 0;
+            bool isHeaderRow = row.Elements().All(e => e.Name.LocalName == "th");
             foreach (var entry in row.Elements().Where(e => e.Name.LocalName is "td" or "th"))
             {
+                bool isTh = entry.Name.LocalName == "th";
                 var cell = new TableCell
                 {
-                    Padding = new Thickness(10, 7, 10, 7),
+                    Padding = new Thickness(9, 6, 9, 6),
                     BorderThickness = new Thickness(0.5),
-                    BorderBrush = new SolidColorBrush(Color.FromRgb(180, 186, 198))
+                    BorderBrush = BorderSubtle,
+                    Foreground = InkPrimary,
+                    Background = isTh
+                        ? SurfaceHeader
+                        : (rowIndex % 2 == 1 ? SurfaceCard : SurfaceWhite)
                 };
-
-                var alignAttr = ((string?)entry.Attribute("align") ?? (string?)entry.Attribute("style") ?? "").ToLowerInvariant();
-                if (alignAttr.Contains("right")) cell.TextAlignment = TextAlignment.Right;
-                else if (alignAttr.Contains("center")) cell.TextAlignment = TextAlignment.Center;
-
-                if (entry.Name.LocalName == "th")
+                if (isTh)
                 {
                     cell.FontWeight = FontWeights.SemiBold;
-                    cell.Background = new SolidColorBrush(Color.FromArgb(28, 99, 102, 241));
+                    cell.Foreground = InkIndigo;
                 }
-                else if (isAlt)
-                {
-                    cell.Background = new SolidColorBrush(Color.FromArgb(12, 140, 140, 160));
-                }
-
                 AddBlocks(cell.Blocks, entry);
+                if (cell.Blocks.Count == 0)
+                    cell.Blocks.Add(new Paragraph(new Run("")) { Margin = new Thickness(0) });
                 tableRow.Cells.Add(cell);
             }
-            group.Rows.Add(tableRow);
-            rowIndex++;
+            if (tableRow.Cells.Count > 0)
+            {
+                group.Rows.Add(tableRow);
+                if (!isHeaderRow) rowIndex++;
+            }
         }
+
+        if (group.Rows.Count > 0)
+        {
+            table.RowGroups.Add(group);
+            blocks.Add(table);
+        }
+    }
+
+    // Single-cell Table guarantees crisp borders & opaque pastel background survive WPF RTF save/load and PDF Print()!
+    private static void RenderBox(
+        BlockCollection blocks,
+        XElement element,
+        SolidColorBrush background,
+        SolidColorBrush borderBrush,
+        Thickness borderThickness,
+        bool italic,
+        SolidColorBrush? leftAccent = null)
+    {
+        var table = new Table
+        {
+            CellSpacing = 0,
+            Margin = new Thickness(0, 8, 0, 12)
+        };
+        var row = new TableRow();
+        var cell = new TableCell
+        {
+            Background = background,
+            Foreground = InkPrimary,
+            BorderBrush = leftAccent ?? borderBrush,
+            BorderThickness = leftAccent is not null ? new Thickness(3, 1, 1, 1) : borderThickness,
+            Padding = new Thickness(12, 9, 12, 9)
+        };
+        if (italic)
+            cell.FontStyle = FontStyles.Italic;
+
+        AddBlocks(cell.Blocks, element);
+        if (cell.Blocks.Count == 0) return;
+
+        row.Cells.Add(cell);
+        var group = new TableRowGroup();
+        group.Rows.Add(row);
         table.RowGroups.Add(group);
         blocks.Add(table);
     }
 
-    private static void RenderContainer(BlockCollection blocks, XElement child)
+    private static void RenderMathBox(BlockCollection blocks, string rawTex)
     {
-        var section = new Section();
+        var formatted = FormatMath(rawTex);
+        if (string.IsNullOrWhiteSpace(formatted)) return;
 
-        if (child.Name.LocalName == "article")
+        var table = new Table
         {
-            var role = (string?)child.Attribute("data-role") ?? "";
-            section.Padding = new Thickness(16, 12, 16, 14);
-            section.Margin = new Thickness(0, 8, 0, 18);
-            section.BorderThickness = new Thickness(3, 0, 0, 0);
-            if (role == "user")
-            {
-                section.Background = new SolidColorBrush(Color.FromArgb(18, 99, 102, 241));
-                section.BorderBrush = new SolidColorBrush(Color.FromRgb(99, 102, 241));
-                section.Blocks.Add(new Paragraph(new Run("YOU"))
-                {
-                    FontSize = 11,
-                    FontWeight = FontWeights.Bold,
-                    Foreground = new SolidColorBrush(Color.FromRgb(99, 102, 241)),
-                    Margin = new Thickness(0, 0, 0, 6)
-                });
-            }
-            else if (role == "assistant")
-            {
-                section.BorderBrush = new SolidColorBrush(Color.FromRgb(139, 92, 246));
-                section.Blocks.Add(new Paragraph(new Run("CHATGPT"))
-                {
-                    FontSize = 11,
-                    FontWeight = FontWeights.Bold,
-                    Foreground = new SolidColorBrush(Color.FromRgb(124, 58, 237)),
-                    Margin = new Thickness(0, 0, 0, 6)
-                });
-            }
-        }
-        else if ((string?)child.Attribute("data-math") == "true")
-        {
-            var formatted = FormatMath(child.Value.Trim());
-            var mathPara = new Paragraph(new Run(formatted))
-            {
-                FontFamily = new FontFamily("Cambria Math, Segoe UI Symbol, Consolas"),
-                FontSize = 15.5,
-                TextAlignment = TextAlignment.Center,
-                Padding = new Thickness(14, 10, 14, 10),
-                Margin = new Thickness(0, 8, 0, 12),
-                Background = new SolidColorBrush(Color.FromArgb(18, 99, 102, 241)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(90, 99, 102, 241)),
-                BorderThickness = new Thickness(1)
-            };
-            blocks.Add(mathPara);
-            return;
-        }
-        else if ((string?)child.Attribute("data-callout") == "true")
-        {
-            var kind = ((string?)child.Attribute("data-callout-type") ?? "info").ToLowerInvariant();
-            var (accent, bg, badge) = kind switch
-            {
-                "tip" => (Color.FromRgb(16, 185, 129), Color.FromArgb(20, 16, 185, 129), "TIP"),
-                "warning" => (Color.FromRgb(245, 158, 11), Color.FromArgb(22, 245, 158, 11), "WARNING"),
-                "caution" or "danger" => (Color.FromRgb(239, 68, 68), Color.FromArgb(22, 239, 68, 68), "CAUTION"),
-                "important" => (Color.FromRgb(139, 92, 246), Color.FromArgb(22, 139, 92, 246), "IMPORTANT"),
-                "note" => (Color.FromRgb(59, 130, 246), Color.FromArgb(20, 59, 130, 246), "NOTE"),
-                _ => (Color.FromRgb(139, 92, 246), Color.FromArgb(16, 124, 58, 237), "")
-            };
-            section.Padding = new Thickness(14, 10, 14, 10);
-            section.Margin = new Thickness(0, 8, 0, 14);
-            section.Background = new SolidColorBrush(bg);
-            section.BorderBrush = new SolidColorBrush(accent);
-            section.BorderThickness = new Thickness(3, 1, 1, 1);
-            if (!string.IsNullOrEmpty(badge))
-            {
-                section.Blocks.Add(new Paragraph(new Run(badge))
-                {
-                    FontSize = 11,
-                    FontWeight = FontWeights.Bold,
-                    Foreground = new SolidColorBrush(accent),
-                    Margin = new Thickness(0, 0, 0, 4)
-                });
-            }
-        }
-        else if (child.Name.LocalName == "blockquote")
-        {
-            // Check for GitHub/Obsidian [!NOTE] / [!TIP] / [!WARNING] / [!IMPORTANT] / [!CAUTION]
-            var firstText = child.Value.TrimStart();
-            var calloutMatch = Regex.Match(firstText, @"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*", RegexOptions.IgnoreCase);
-            if (calloutMatch.Success)
-            {
-                var clone = new XElement("div", new XAttribute("data-callout", "true"),
-                    new XAttribute("data-callout-type", calloutMatch.Groups[1].Value.ToLowerInvariant()),
-                    firstText[calloutMatch.Length..]);
-                RenderContainer(blocks, clone);
-                return;
-            }
-            section.Padding = new Thickness(12, 4, 8, 4);
-            section.Margin = new Thickness(0, 6, 0, 12);
-            section.BorderBrush = new SolidColorBrush(Color.FromRgb(124, 58, 237));
-            section.BorderThickness = new Thickness(3, 0, 0, 0);
-            section.Background = new SolidColorBrush(Color.FromArgb(10, 124, 58, 237));
-        }
-
-        AddBlocks(section.Blocks, child);
-        blocks.Add(section);
-    }
-
-    // -------------------------------------------------------------------------
-    // Syntax-Highlighted Code Block Renderer
-    // -------------------------------------------------------------------------
-    private static void RenderCodeBlock(BlockCollection blocks, XElement pre)
-    {
-        var codeEl = pre.Element("code");
-        var lang = (string?)pre.Attribute("data-lang")
-            ?? (string?)codeEl?.Attribute("data-language")
-            ?? (string?)codeEl?.Attribute("class")?.Value.Replace("language-", "")
-            ?? "code";
-        lang = string.IsNullOrWhiteSpace(lang) ? "code" : lang.Trim();
-        var rawCode = (codeEl?.Value ?? pre.Value).TrimEnd('\r', '\n');
-
-        var container = new Section
-        {
-            Background = new SolidColorBrush(Color.FromRgb(24, 24, 34)),
-            BorderBrush = new SolidColorBrush(Color.FromRgb(55, 58, 76)),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(14, 10, 14, 12),
-            Margin = new Thickness(0, 10, 0, 16)
+            CellSpacing = 0,
+            Margin = new Thickness(0, 8, 0, 12)
         };
-
-        // Language header badge
-        container.Blocks.Add(new Paragraph(new Run(lang.ToUpperInvariant()))
+        var cell = new TableCell
         {
-            FontFamily = MonoFont,
-            FontSize = 10.5,
-            FontWeight = FontWeights.Bold,
-            Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
-            Margin = new Thickness(0, 0, 0, 6)
+            Background = SurfaceMath,
+            Foreground = InkIndigo,
+            BorderBrush = BorderViolet,
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(14, 10, 14, 10)
+        };
+        cell.Blocks.Add(new Paragraph(new Run(formatted))
+        {
+            FontFamily = MathFont,
+            FontSize = 15.5,
+            FontWeight = FontWeights.Medium,
+            Foreground = InkIndigo,
+            TextAlignment = TextAlignment.Center,
+            Margin = new Thickness(0)
         });
 
-        var codePara = new Paragraph
+        var row = new TableRow();
+        row.Cells.Add(cell);
+        var group = new TableRowGroup();
+        group.Rows.Add(row);
+        table.RowGroups.Add(group);
+        blocks.Add(table);
+    }
+
+    private static void RenderCodeBlock(BlockCollection blocks, string rawCode, string lang)
+    {
+        var normalized = (rawCode ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Trim('\n');
+        var table = new Table
         {
-            FontFamily = MonoFont,
-            FontSize = 13,
-            LineHeight = 19,
-            Foreground = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
-            Margin = new Thickness(0)
+            CellSpacing = 0,
+            Margin = new Thickness(0, 8, 0, 14)
+        };
+        var cell = new TableCell
+        {
+            Background = SurfaceCode,
+            Foreground = InkPrimary,
+            BorderBrush = BorderSubtle,
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 10, 12, 10)
         };
 
-        AppendHighlightedCode(codePara.Inlines, rawCode);
-        container.Blocks.Add(codePara);
-        blocks.Add(container);
-    }
-
-    private static readonly Regex CodeTokenRegex = new(
-        @"(?<comment>//[^\n]*|#[^\n]*|/\*[\s\S]*?\*/)|" +
-        @"(?<string>""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*')|" +
-        @"(?<keyword>\b(?:if|else|elif|for|while|return|def|class|import|from|as|try|except|finally|with|async|await|const|let|var|function|export|default|public|private|internal|static|void|int|float|double|string|bool|true|false|null|None|True|False|and|or|not|in|is|switch|case|break|continue|new|using|namespace|SELECT|FROM|WHERE|JOIN|GROUP BY|ORDER BY|INSERT|UPDATE|DELETE|indicator|strategy|input|plot|plotshape|alertcondition|ta|color|math|barstate|na)\b)|" +
-        @"(?<number>\b\d+(?:\.\d+)?\b)",
-        RegexOptions.Compiled);
-
-    private static void AppendHighlightedCode(InlineCollection inlines, string code)
-    {
-        var lastIndex = 0;
-        foreach (Match m in CodeTokenRegex.Matches(code))
+        if (!string.IsNullOrWhiteSpace(lang) && !string.Equals(lang, "code", StringComparison.OrdinalIgnoreCase))
         {
-            if (m.Index > lastIndex)
-                inlines.Add(new Run(code[lastIndex..m.Index]));
-
-            var brush = m.Groups["comment"].Success ? new SolidColorBrush(Color.FromRgb(113, 128, 150))
-                      : m.Groups["string"].Success ? new SolidColorBrush(Color.FromRgb(134, 239, 172))
-                      : m.Groups["keyword"].Success ? new SolidColorBrush(Color.FromRgb(192, 132, 252))
-                      : m.Groups["number"].Success ? new SolidColorBrush(Color.FromRgb(251, 191, 36))
-                      : new SolidColorBrush(Color.FromRgb(226, 232, 240));
-
-            inlines.Add(new Run(m.Value) { Foreground = brush });
-            lastIndex = m.Index + m.Length;
+            cell.Blocks.Add(new Paragraph(new Run(lang.Trim().ToUpperInvariant()))
+            {
+                FontFamily = CodeFont,
+                FontSize = 10.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = InkSecondary,
+                Margin = new Thickness(0, 0, 0, 6)
+            });
         }
-        if (lastIndex < code.Length)
-            inlines.Add(new Run(code[lastIndex..]));
+
+        // Insert explicit LineBreak() between lines so newlines NEVER collapse in RTF or PDF Print()!
+        var codePara = new Paragraph
+        {
+            FontFamily = CodeFont,
+            FontSize = 12.5,
+            LineHeight = 18,
+            Foreground = InkPrimary,
+            Margin = new Thickness(0)
+        };
+        var lines = normalized.Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            codePara.Inlines.Add(new Run(lines[i]));
+            if (i < lines.Length - 1)
+                codePara.Inlines.Add(new LineBreak());
+        }
+        cell.Blocks.Add(codePara);
+
+        var row = new TableRow();
+        row.Cells.Add(cell);
+        var group = new TableRowGroup();
+        group.Rows.Add(row);
+        table.RowGroups.Add(group);
+        blocks.Add(table);
     }
 
-    // -------------------------------------------------------------------------
-    // Inline Renderer
-    // -------------------------------------------------------------------------
     private static void AddInline(InlineCollection inlines, XNode node)
     {
         if (node is XText text)
         {
-            AppendTextWithInlineMath(inlines, text.Value);
+            if (!string.IsNullOrEmpty(text.Value))
+                inlines.Add(new Run(text.Value));
             return;
         }
         if (node is not XElement element) return;
@@ -516,46 +478,19 @@ internal static class RichNote
                 return;
 
             case "img":
-                RenderImage(inlines, element);
-                return;
-
-            case "kbd":
-                var kbdBorder = new Border
-                {
-                    Background = new SolidColorBrush(Color.FromArgb(30, 148, 163, 184)),
-                    BorderBrush = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
-                    BorderThickness = new Thickness(1, 1, 1, 2),
-                    CornerRadius = new CornerRadius(4),
-                    Padding = new Thickness(5, 1, 5, 1),
-                    Margin = new Thickness(2, 0, 2, 0),
-                    Child = new TextBlock { Text = element.Value.Trim(), FontFamily = MonoFont, FontSize = 12 }
-                };
-                inlines.Add(new InlineUIContainer(kbdBorder) { BaselineAlignment = BaselineAlignment.Center });
-                return;
-
-            case "sup":
-                var sup = new Span { FontSize = 11, BaselineAlignment = BaselineAlignment.Superscript };
-                foreach (var c in element.Nodes()) AddInline(sup.Inlines, c);
-                inlines.Add(sup);
-                return;
-
-            case "sub":
-                var sub = new Span { FontSize = 11, BaselineAlignment = BaselineAlignment.Subscript };
-                foreach (var c in element.Nodes()) AddInline(sub.Inlines, c);
-                inlines.Add(sub);
+                AddImageInline(inlines, (string?)element.Attribute("src") ?? "", (string?)element.Attribute("alt") ?? "Image");
                 return;
 
             case "code":
-                var codeText = element.Value;
-                var isMath = (string?)element.Attribute("data-math") == "true"
-                    || codeText.Contains(@"\frac") || codeText.Contains(@"\boxed") || codeText.Contains(@"\times");
-                var codeSpan = new Span
+                var rawText = element.Value;
+                bool looksMath = rawText.Contains('\\') && Regex.IsMatch(rawText, @"\\(?:frac|text|left|right|times|cdot|le|ge|boxed|sqrt|floor|lfloor|sum|Delta|sigma|mu)");
+                var display = looksMath ? FormatMath(rawText) : rawText;
+                inlines.Add(new Run(display)
                 {
-                    FontFamily = isMath ? new FontFamily("Cambria Math, Segoe UI Symbol, Consolas") : MonoFont,
-                    Background = new SolidColorBrush(Color.FromArgb(24, 124, 58, 237))
-                };
-                codeSpan.Inlines.Add(new Run(isMath ? FormatMath(codeText) : codeText));
-                inlines.Add(codeSpan);
+                    FontFamily = looksMath ? MathFont : CodeFont,
+                    Background = SurfaceHeader,
+                    Foreground = InkIndigo
+                });
                 return;
 
             default:
@@ -565,19 +500,15 @@ internal static class RichNote
                     "i" or "em" => new Italic(),
                     "u" => new Underline(),
                     "s" or "del" or "strike" => new Span { TextDecorations = TextDecorations.Strikethrough },
-                    "mark" => new Span
-                    {
-                        Background = new SolidColorBrush(Color.FromRgb(254, 240, 138)),
-                        Foreground = new SolidColorBrush(Color.FromRgb(30, 41, 59))
-                    },
+                    "mark" => new Span { Background = SurfaceMark, Foreground = InkPrimary },
                     _ => new Span()
                 };
 
-                if (element.Name.LocalName == "a"
-                    && Uri.TryCreate((string?)element.Attribute("href"), UriKind.Absolute, out var url)
-                    && url.Scheme is "http" or "https")
+                if (element.Name.LocalName == "a" &&
+                    Uri.TryCreate((string?)element.Attribute("href"), UriKind.Absolute, out var url) &&
+                    url.Scheme is "http" or "https")
                 {
-                    var link = new Hyperlink { NavigateUri = url };
+                    var link = new Hyperlink { NavigateUri = url, Foreground = InkIndigo };
                     link.RequestNavigate += (_, args) =>
                     {
                         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
@@ -588,128 +519,142 @@ internal static class RichNote
 
                 foreach (var child in element.Nodes()) AddInline(span.Inlines, child);
                 inlines.Add(span);
-                break;
+                return;
         }
     }
 
-    private static void RenderImage(InlineCollection inlines, XElement element)
+    private static void AddImageInline(InlineCollection inlines, string src, string alt)
     {
-        var src = (string?)element.Attribute("src") ?? "";
-        var alt = (string?)element.Attribute("alt") ?? "Image";
-        var sep = src.IndexOf(',');
-        if (sep > 0 && src.Length < 12_000_000)
+        var separator = src.IndexOf(',');
+        if (separator > 0 && src.Length < 16_000_000)
         {
-            var header = src[..sep].ToLowerInvariant();
-            var isSupported = header is "data:image/png;base64" or "data:image/jpeg;base64"
-                or "data:image/jpg;base64" or "data:image/webp;base64" or "data:application/octet-stream;base64";
-            if (isSupported)
+            var header = src[..separator];
+            var payload = src[(separator + 1)..];
+            bool isSupportedImage =
+                header is "data:image/png;base64" or "data:image/jpeg;base64" or "data:image/webp;base64"
+                || (header == "data:application/octet-stream;base64" && (payload.StartsWith("iVBOR") || payload.StartsWith("/9j/")));
+
+            if (isSupportedImage)
             {
                 try
                 {
-                    var bytes = Convert.FromBase64String(src[(sep + 1)..]);
-                    using var stream = new MemoryStream(bytes);
+                    using var stream = new MemoryStream(Convert.FromBase64String(payload));
                     var bitmap = new BitmapImage();
                     bitmap.BeginInit();
                     bitmap.StreamSource = stream;
                     bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                    bitmap.DecodePixelWidth = 1100;
                     bitmap.EndInit();
                     bitmap.Freeze();
 
-                    var displayWidth = Math.Min(560, bitmap.PixelWidth > 0 ? bitmap.PixelWidth : 560);
                     var image = new Image
                     {
                         Source = bitmap,
-                        Width = displayWidth,
-                        MaxWidth = 560,
+                        Width = Math.Min(620, Math.Max(180, bitmap.PixelWidth)),
                         Stretch = Stretch.Uniform,
+                        Margin = new Thickness(0, 6, 0, 6),
                         ToolTip = alt + " · Click to enlarge",
-                        Cursor = Cursors.Hand,
-                        Margin = new Thickness(0, 6, 0, 8)
+                        Cursor = System.Windows.Input.Cursors.Hand
                     };
-                    RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
                     image.MouseLeftButtonUp += (_, _) =>
-                    {
-                        var viewer = new Image { Source = bitmap, Stretch = Stretch.Uniform };
-                        RenderOptions.SetBitmapScalingMode(viewer, BitmapScalingMode.HighQuality);
-                        new Window { Title = alt, Width = 1040, Height = 740, Content = viewer }.Show();
-                    };
+                        new Window
+                        {
+                            Title = alt,
+                            Width = 1040,
+                            Height = 760,
+                            Background = Brushes.White,
+                            Content = new ScrollViewer
+                            {
+                                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                                Content = new Image { Source = bitmap, Stretch = Stretch.Uniform }
+                            }
+                        }.Show();
                     inlines.Add(new InlineUIContainer(image));
                     return;
                 }
-                catch { }
+                catch (Exception error) when (error is FormatException or NotSupportedException or IOException or ArgumentException)
+                {
+                }
             }
         }
-        inlines.Add(new Run("[" + alt + "]"));
+        inlines.Add(new Run("[" + alt + "]") { Foreground = InkSecondary });
     }
 
-    // -------------------------------------------------------------------------
-    // Math Formatter (LaTeX -> Clean Unicode)
-    // -------------------------------------------------------------------------
-    private static void AppendTextWithInlineMath(InlineCollection inlines, string text)
+    // Converts LaTeX math strings into crisp, readable Unicode equations (no raw \frac, \left, or \boxed leaks).
+    internal static string FormatMath(string raw)
     {
-        if (!text.Contains('$') && !text.Contains(@"\("))
-        {
-            inlines.Add(new Run(text));
-            return;
-        }
-        var rx = new Regex(@"\$\$(.+?)\$\$|\$([^$\n]+?)\$|\\\((.+?)\\\)");
-        var last = 0;
-        foreach (Match m in rx.Matches(text))
-        {
-            if (m.Index > last) inlines.Add(new Run(text[last..m.Index]));
-            var rawMath = m.Groups[1].Success ? m.Groups[1].Value
-                        : m.Groups[2].Success ? m.Groups[2].Value
-                        : m.Groups[3].Value;
-            inlines.Add(new Run(FormatMath(rawMath))
-            {
-                FontFamily = new FontFamily("Cambria Math, Segoe UI Symbol, Consolas"),
-                Background = new SolidColorBrush(Color.FromArgb(18, 99, 102, 241))
-            });
-            last = m.Index + m.Length;
-        }
-        if (last < text.Length) inlines.Add(new Run(text[last..]));
-    }
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var s = raw.Trim();
 
-    private static string FormatMath(string latex)
-    {
-        var s = latex.Trim();
-        // Unwrap \boxed{...} and \text{...} / \mathrm{...}
-        s = Regex.Replace(s, @"\\boxed\{([^{}]+)\}", "[ $1 ]");
-        s = Regex.Replace(s, @"\\(?:text|mathrm|mathbf|operatorname)\{([^{}]*)\}", "$1");
-        // Convert \frac{a}{b} (two passes for nested fractions)
-        for (var i = 0; i < 2; i++)
-            s = Regex.Replace(s, @"\\frac\{([^{}]+)\}\{([^{}]+)\}", "($1) / ($2)");
-        s = Regex.Replace(s, @"\\sqrt\{([^{}]+)\}", "√($1)");
+        // Strip outer math delimiters
+        if (s.StartsWith("$$") && s.EndsWith("$$") && s.Length > 4) s = s[2..^2].Trim();
+        else if (s.StartsWith("\\[") && s.EndsWith("\\]") && s.Length > 4) s = s[2..^2].Trim();
+        else if (s.StartsWith("\\(") && s.EndsWith("\\)") && s.Length > 4) s = s[2..^2].Trim();
+        else if (s.StartsWith('$') && s.EndsWith('$') && s.Length > 2) s = s[1..^1].Trim();
 
-        var replacements = new (string From, string To)[]
+        // 1. Unwrap text/font commands FIRST so inner braces disappear before \frac and \boxed
+        for (int i = 0; i < 3; i++)
         {
-            (@"\times", "×"), (@"\cdot", "·"), (@"\div", "÷"), (@"\pm", "±"),
-            (@"\leq", "≤"), (@"\le", "≤"), (@"\geq", "≥"), (@"\ge", "≥"),
-            (@"\neq", "≠"), (@"\ne", "≠"), (@"\approx", "≈"), (@"\infty", "∞"),
-            (@"\lfloor", "⌊"), (@"\rfloor", "⌋"), (@"\lceil", "⌈"), (@"\rceil", "⌉"),
-            (@"\left", ""), (@"\right", ""), (@"\,", " "), (@"\;", " "), (@"\quad", "  "),
-            (@"\rightarrow", "→"), (@"\to", "→"), (@"\Rightarrow", "⇒"),
-            (@"\alpha", "α"), (@"\beta", "β"), (@"\gamma", "γ"), (@"\delta", "δ"),
-            (@"\Delta", "Δ"), (@"\sigma", "σ"), (@"\mu", "μ"), (@"\pi", "π"),
-            (@"\Sigma", "Σ"), (@"\sum", "Σ"), (@"\%", "%"), (@"\$", "$"),
-            (@"^2", "²"), (@"^3", "³"), (@"^n", "ⁿ")
+            s = Regex.Replace(s, @"\\(?:text|mathrm|mathbf|mathit|operatorname|mathsf|mathtt)\s*\{([^{}]*)\}", "$1");
+        }
+
+        // 2. Strip \left and \right BEFORE \le / \leq so \left never becomes "≤ft"!
+        s = Regex.Replace(s, @"\\left\b\s*", "");
+        s = Regex.Replace(s, @"\\right\b\s*", "");
+        s = Regex.Replace(s, @"\\(?:big|Big|bigg|Bigg)[lr]?\b\s*", "");
+
+        // 3. Convert \frac{num}{den} (allowing whitespace/newlines between {num} and {den}!)
+        for (int i = 0; i < 4; i++)
+        {
+            var next = Regex.Replace(s, @"\\d?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}", "($1) / ($2)");
+            if (next == s) break;
+            s = next;
+        }
+
+        // 4. Convert \sqrt{x} and unwrap \boxed{...} AFTER \frac has already expanded inner braces
+        s = Regex.Replace(s, @"\\sqrt\s*\{([^{}]+)\}", "√($1)");
+        s = Regex.Replace(s, @"\\boxed\s*\{([^{}]+)\}", "$1");
+
+        // 5. Replace LaTeX operators, delimiters & Greek symbols (longest commands first)
+        var replacements = new (string Pattern, string Replacement)[]
+        {
+            (@"\\lfloor\b", "⌊"), (@"\\rfloor\b", "⌋"),
+            (@"\\lceil\b", "⌈"), (@"\\rceil\b", "⌉"),
+            (@"\\Rightarrow\b", "⇒"), (@"\\rightarrow\b", "→"), (@"\\to\b", "→"),
+            (@"\\approx\b", "≈"), (@"\\neq\b", "≠"), (@"\\ne\b", "≠"),
+            (@"\\geq\b", "≥"), (@"\\ge\b", "≥"),
+            (@"\\leq\b", "≤"), (@"\\le\b", "≤"),
+            (@"\\times\b", "×"), (@"\\cdot\b", "·"), (@"\\pm\b", "±"),
+            (@"\\infty\b", "∞"), (@"\\sum\b", "Σ"), (@"\\prod\b", "Π"),
+            (@"\\Delta\b", "Δ"), (@"\\delta\b", "δ"),
+            (@"\\alpha\b", "α"), (@"\\beta\b", "β"), (@"\\gamma\b", "γ"),
+            (@"\\sigma\b", "σ"), (@"\\mu\b", "μ"), (@"\\pi\b", "π"),
+            (@"\\theta\b", "θ"), (@"\\lambda\b", "λ"),
+            (@"\\quad\b", "  "), (@"\\qquad\b", "   "), (@"\\,", " "), (@"\\;", " "), (@"\\!", ""),
+            (@"\\\%", "%"), (@"\\\$", "$"), (@"\\\{", "{"), (@"\\\}", "}")
         };
-        foreach (var (from, to) in replacements)
-            s = s.Replace(from, to, StringComparison.Ordinal);
+        foreach (var (pattern, repl) in replacements)
+        {
+            s = Regex.Replace(s, pattern, repl);
+        }
 
-        s = s.Replace("{", "").Replace("}", "");
-        return Regex.Replace(s, @"\s{2,}", " ").Trim();
+        // 6. Clean common superscripts/subscripts & remaining braces
+        s = s.Replace("^{*}", "⁎").Replace("^*", "⁎")
+             .Replace("^{2}", "²").Replace("^2", "²")
+             .Replace("^{3}", "³").Replace("^3", "³")
+             .Replace("^{-1}", "⁻¹");
+        s = Regex.Replace(s, @"_\{([^{}]+)\}", "_$1");
+        s = Regex.Replace(s, @"\^\{([^{}]+)\}", "^$1");
+        s = Regex.Replace(s, @"\s+", " ").Trim();
+        return s;
     }
 
-    // -------------------------------------------------------------------------
-    // Full Advanced Markdown -> XML Converter (for raw MD notes / pastes)
-    // -------------------------------------------------------------------------
-    private static string MarkdownToXml(string md)
+    // --- Advanced Markdown Fallback (Headings, GFM Tables, Code Blocks, Checklists, Math, Blockquotes) ---
+    private static void RenderMarkdown(BlockCollection blocks, string md)
     {
-        var lines = md.Replace("\r\n", "\n").Split('\n');
-        var sb = new StringBuilder("<doc>");
-        var i = 0;
-
+        var lines = md.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        int i = 0;
         while (i < lines.Length)
         {
             var line = lines[i];
@@ -717,184 +662,189 @@ internal static class RichNote
 
             if (string.IsNullOrEmpty(trimmed)) { i++; continue; }
 
-            // Fenced code block ```lang
+            // Fenced code block
             if (trimmed.StartsWith("```"))
             {
-                var lang = trimmed[3..].Trim();
-                var code = new StringBuilder();
+                var lang = trimmed.Length > 3 ? trimmed[3..].Trim() : "";
+                var buf = new List<string>();
                 i++;
-                while (i < lines.Length && !lines[i].TrimStart().StartsWith("```"))
+                while (i < lines.Length && !lines[i].Trim().StartsWith("```"))
                 {
-                    code.AppendLine(lines[i]);
+                    buf.Add(lines[i]);
                     i++;
                 }
-                i++;
-                sb.Append($"<pre data-lang=\"{Esc(lang)}\">{Esc(code.ToString().TrimEnd())}</pre>");
+                if (i < lines.Length) i++;
+                RenderCodeBlock(blocks, string.Join("\n", buf), lang);
                 continue;
             }
 
             // Display math block $$ ... $$
             if (trimmed.StartsWith("$$"))
             {
-                var math = new StringBuilder();
+                var buf = new List<string>();
                 if (trimmed.Length > 4 && trimmed.EndsWith("$$"))
                 {
-                    math.Append(trimmed[2..^2]);
+                    RenderMathBox(blocks, trimmed);
                     i++;
+                    continue;
                 }
-                else
+                buf.Add(trimmed[2..]);
+                i++;
+                while (i < lines.Length && !lines[i].Trim().EndsWith("$$"))
                 {
-                    math.AppendLine(trimmed[2..]);
+                    buf.Add(lines[i]);
                     i++;
-                    while (i < lines.Length && !lines[i].TrimEnd().EndsWith("$$"))
-                    {
-                        math.AppendLine(lines[i]);
-                        i++;
-                    }
-                    if (i < lines.Length) { math.Append(lines[i].TrimEnd()[..^2]); i++; }
                 }
-                sb.Append($"<div data-math=\"true\">{Esc(math.ToString().Trim())}</div>");
+                if (i < lines.Length)
+                {
+                    var endLine = lines[i].Trim();
+                    buf.Add(endLine[..^2]);
+                    i++;
+                }
+                RenderMathBox(blocks, string.Join(" ", buf));
                 continue;
             }
 
-            // Horizontal rule --- or ***
-            if (Regex.IsMatch(trimmed, @"^(\-{3,}|\*{3,}|_{3,})$"))
+            // Horizontal rule
+            if (Regex.IsMatch(trimmed, @"^([-*_])\1{2,}$"))
             {
-                sb.Append("<hr/>");
+                blocks.Add(new Paragraph(new Run("────────────────────────────────────────"))
+                {
+                    Foreground = BorderSubtle,
+                    FontSize = 11,
+                    Margin = new Thickness(0, 8, 0, 10)
+                });
                 i++;
                 continue;
             }
 
-            // Headings # to ######
-            var hMatch = Regex.Match(trimmed, @"^(#{1,6})\s+(.+)$");
+            // Headings
+            var hMatch = Regex.Match(trimmed, @"^(#{1,4})\s+(.+)$");
             if (hMatch.Success)
             {
-                var level = hMatch.Groups[1].Value.Length;
-                sb.Append($"<h{level}>{InlineMdToXml(hMatch.Groups[2].Value)}</h{level}>");
+                int lvl = hMatch.Groups[1].Value.Length;
+                var hPara = new Paragraph
+                {
+                    FontWeight = FontWeights.SemiBold,
+                    FontSize = lvl switch { 1 => 24, 2 => 19.5, 3 => 16.5, _ => 15 },
+                    Margin = new Thickness(0, 12, 0, 6)
+                };
+                AddMarkdownInlines(hPara.Inlines, hMatch.Groups[2].Value);
+                blocks.Add(hPara);
                 i++;
                 continue;
             }
 
-            // Blockquote / Admonition > [!TIP]
-            if (trimmed.StartsWith(">"))
+            // GFM Table
+            if (trimmed.Contains('|') && i + 1 < lines.Length && Regex.IsMatch(lines[i + 1].Trim(), @"^\|?[\s:-]+\|[\s|:-]*$"))
             {
-                var quoteLines = new List<string>();
-                while (i < lines.Length && lines[i].TrimStart().StartsWith(">"))
-                {
-                    var q = lines[i].TrimStart()[1..];
-                    quoteLines.Add(q.StartsWith(" ") ? q[1..] : q);
-                    i++;
-                }
-                sb.Append($"<blockquote><p>{InlineMdToXml(string.Join("\n", quoteLines))}</p></blockquote>");
-                continue;
-            }
-
-            // Markdown Table
-            if (trimmed.Contains('|') && i + 1 < lines.Length && Regex.IsMatch(lines[i + 1].Trim(), @"^\|?[\s:-]+\|[\s|:-]+$"))
-            {
-                var headers = SplitTableRow(trimmed);
-                var aligns = SplitTableRow(lines[i + 1].Trim()).Select(a =>
-                    a.StartsWith(":") && a.EndsWith(":") ? "center" : a.EndsWith(":") ? "right" : "left").ToList();
+                var tableLines = new List<string> { trimmed };
                 i += 2;
-                sb.Append("<table><thead><tr>");
-                for (var c = 0; c < headers.Count; c++)
-                {
-                    var al = c < aligns.Count ? aligns[c] : "left";
-                    sb.Append($"<th align=\"{al}\">{InlineMdToXml(headers[c])}</th>");
-                }
-                sb.Append("</tr></thead><tbody>");
                 while (i < lines.Length && lines[i].Trim().Contains('|'))
                 {
-                    var cells = SplitTableRow(lines[i].Trim());
-                    sb.Append("<tr>");
-                    for (var c = 0; c < cells.Count; c++)
-                    {
-                        var al = c < aligns.Count ? aligns[c] : "left";
-                        sb.Append($"<td align=\"{al}\">{InlineMdToXml(cells[c])}</td>");
-                    }
-                    sb.Append("</tr>");
+                    tableLines.Add(lines[i].Trim());
                     i++;
                 }
-                sb.Append("</tbody></table>");
+                var xTable = new XElement("table");
+                for (int r = 0; r < tableLines.Count; r++)
+                {
+                    var cells = tableLines[r].Trim('|').Split('|').Select(c => c.Trim()).ToArray();
+                    var tr = new XElement("tr");
+                    foreach (var c in cells)
+                        tr.Add(new XElement(r == 0 ? "th" : "td", c));
+                    xTable.Add(tr);
+                }
+                RenderTable(blocks, xTable);
                 continue;
             }
 
-            // Task list - [ ] / - [x]
-            if (Regex.IsMatch(trimmed, @"^[-*+]\s+\[[ xX]\]\s+"))
+            // Checklist item
+            var cbMatch = Regex.Match(trimmed, @"^[-*]\s+\[([ xX])\]\s+(.+)$");
+            if (cbMatch.Success)
             {
-                sb.Append("<ul data-checklist=\"true\">");
+                bool isChecked = cbMatch.Groups[1].Value is "x" or "X";
+                var p = new Paragraph { Margin = new Thickness(8, 2, 0, 4) };
+                p.Inlines.Add(new Run(isChecked ? "☑ " : "☐ ")
+                {
+                    FontWeight = FontWeights.Bold,
+                    Foreground = isChecked ? InkSuccess : InkSecondary
+                });
+                AddMarkdownInlines(p.Inlines, cbMatch.Groups[2].Value);
+                blocks.Add(p);
+                i++;
+                continue;
+            }
+
+            // Bullet or numbered list
+            var ulMatch = Regex.Match(trimmed, @"^[-*•]\s+(.+)$");
+            var olMatch = Regex.Match(trimmed, @"^\d+\.\s+(.+)$");
+            if (ulMatch.Success || olMatch.Success)
+            {
+                bool ordered = olMatch.Success;
+                var list = new List
+                {
+                    MarkerStyle = ordered ? TextMarkerStyle.Decimal : TextMarkerStyle.Disc,
+                    Margin = new Thickness(18, 4, 0, 10)
+                };
                 while (i < lines.Length)
                 {
-                    var tm = Regex.Match(lines[i].Trim(), @"^[-*+]\s+\[([ xX])\]\s+(.+)$");
-                    if (!tm.Success) break;
-                    var chk = tm.Groups[1].Value.Equals("x", StringComparison.OrdinalIgnoreCase) ? "true" : "false";
-                    sb.Append($"<li data-checked=\"{chk}\">{Esc(tm.Groups[2].Value)}</li>");
+                    var m = ordered
+                        ? Regex.Match(lines[i].Trim(), @"^\d+\.\s+(.+)$")
+                        : Regex.Match(lines[i].Trim(), @"^[-*•]\s+(.+)$");
+                    if (!m.Success) break;
+                    var lp = new Paragraph { Margin = new Thickness(0, 2, 0, 3) };
+                    AddMarkdownInlines(lp.Inlines, m.Groups[1].Value);
+                    list.ListItems.Add(new ListItem(lp));
                     i++;
                 }
-                sb.Append("</ul>");
+                blocks.Add(list);
                 continue;
             }
 
-            // Unordered list
-            if (Regex.IsMatch(trimmed, @"^[-*+]\s+"))
+            // Blockquote
+            if (trimmed.StartsWith('>'))
             {
-                sb.Append("<ul>");
-                while (i < lines.Length && Regex.IsMatch(lines[i].Trim(), @"^[-*+]\s+"))
+                var qLines = new List<string>();
+                while (i < lines.Length && lines[i].Trim().StartsWith('>'))
                 {
-                    var content = Regex.Replace(lines[i].Trim(), @"^[-*+]\s+", "");
-                    sb.Append($"<li>{InlineMdToXml(content)}</li>");
+                    qLines.Add(lines[i].Trim().TrimStart('>').Trim());
                     i++;
                 }
-                sb.Append("</ul>");
+                var xq = new XElement("blockquote", new XElement("p", string.Join(" ", qLines)));
+                RenderBox(blocks, xq, SurfaceCard, BorderIndigo, new Thickness(3, 0, 0, 0), italic: true);
                 continue;
             }
 
-            // Ordered list
-            if (Regex.IsMatch(trimmed, @"^\d+\.\s+"))
-            {
-                sb.Append("<ol>");
-                while (i < lines.Length && Regex.IsMatch(lines[i].Trim(), @"^\d+\.\s+"))
-                {
-                    var content = Regex.Replace(lines[i].Trim(), @"^\d+\.\s+", "");
-                    sb.Append($"<li>{InlineMdToXml(content)}</li>");
-                    i++;
-                }
-                sb.Append("</ol>");
-                continue;
-            }
-
-            // Normal paragraph
-            sb.Append($"<p>{InlineMdToXml(trimmed)}</p>");
+            // Standard paragraph
+            var para = new Paragraph { Margin = new Thickness(0, 3, 0, 8) };
+            AddMarkdownInlines(para.Inlines, trimmed);
+            blocks.Add(para);
             i++;
         }
-
-        sb.Append("</doc>");
-        return sb.ToString();
     }
 
-    private static List<string> SplitTableRow(string row)
+    private static void AddMarkdownInlines(InlineCollection inlines, string text)
     {
-        var r = row.Trim();
-        if (r.StartsWith("|")) r = r[1..];
-        if (r.EndsWith("|")) r = r[..^1];
-        return r.Split('|').Select(c => c.Trim()).ToList();
+        var tokenPattern = new Regex(@"(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|\$[^$\n]+\$)");
+        int pos = 0;
+        foreach (Match m in tokenPattern.Matches(text))
+        {
+            if (m.Index > pos)
+                inlines.Add(new Run(text[pos..m.Index]));
+            var tok = m.Value;
+            if (tok.StartsWith('`'))
+                inlines.Add(new Run(tok[1..^1]) { FontFamily = CodeFont, Background = SurfaceHeader, Foreground = InkIndigo });
+            else if (tok.StartsWith("**"))
+                inlines.Add(new Bold(new Run(tok[2..^2])));
+            else if (tok.StartsWith('*'))
+                inlines.Add(new Italic(new Run(tok[1..^1])));
+            else if (tok.StartsWith("~~"))
+                inlines.Add(new Span(new Run(tok[2..^2])) { TextDecorations = TextDecorations.Strikethrough });
+            else if (tok.StartsWith('$'))
+                inlines.Add(new Run(FormatMath(tok)) { FontFamily = MathFont, Background = SurfaceHeader, Foreground = InkIndigo });
+            pos = m.Index + m.Length;
+        }
+        if (pos < text.Length)
+            inlines.Add(new Run(text[pos..]));
     }
-
-    private static string InlineMdToXml(string text)
-    {
-        var s = Esc(text);
-        s = Regex.Replace(s, @"`([^`]+)`", "<code>$1</code>");
-        s = Regex.Replace(s, @"\*\*\*(.+?)\*\*\*", "<strong><em>$1</em></strong>");
-        s = Regex.Replace(s, @"\*\*(.+?)\*\*", "<strong>$1</strong>");
-        s = Regex.Replace(s, @"\*(.+?)\*", "<em>$1</em>");
-        s = Regex.Replace(s, @"~~(.+?)~~", "<del>$1</del>");
-        s = Regex.Replace(s, @"==(.+?)==", "<mark>$1</mark>");
-        s = Regex.Replace(s, @"\^([^^]+)\^", "<sup>$1</sup>");
-        s = Regex.Replace(s, @"\[([^\]]+)\]\((https?://[^)]+)\)", "<a href=\"$2\">$1</a>");
-        s = s.Replace("\n", "<br/>");
-        return s;
-    }
-
-    private static string Esc(string s) =>
-        s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
 }
