@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -16,22 +18,55 @@ internal static class RichNote
     public static FlowDocument Render(string xml)
     {
         var doc = new FlowDocument { FontSize = 15, PagePadding = new Thickness(0) };
+        if (string.IsNullOrWhiteSpace(xml)) return doc;
+
         try
         {
-            var cleanXml = System.Text.RegularExpressions.Regex.Replace(xml, @"[\x00-\x08\x0B\x0C\x0E-\x1F]", "");
+            var cleanXml = SanitizeXml(xml);
             using var input = new StringReader(cleanXml);
-            using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 24_000_000 });
+            using var reader = XmlReader.Create(input, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                MaxCharactersInDocument = 24_000_000,
+                CheckCharacters = false
+            });
             var root = XElement.Load(reader, LoadOptions.PreserveWhitespace);
-            if (root.Descendants().Any(element => element.Ancestors().Skip(200).Any()))
-                throw new XmlException("Imported content is nested too deeply.");
             AddBlocks(doc.Blocks, root);
         }
-        catch (XmlException)
+        catch (Exception)
         {
             doc.Blocks.Clear();
-            doc.Blocks.Add(new Paragraph(new Run("This import could not be displayed. Open the source chat to view it.")));
+            RenderPlainFallback(doc.Blocks, xml);
         }
         return doc;
+    }
+
+    private static string SanitizeXml(string raw)
+    {
+        var s = Regex.Replace(raw, @"[\x00-\x08\x0B\x0C\x0E-\x1F]", "");
+        s = s.Replace("&nbsp;", " ");
+        s = Regex.Replace(s, @"&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)", "&amp;");
+        s = Regex.Replace(s, @"<br\s*>", "<br/>", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"<hr\s*>", "<hr/>", RegexOptions.IgnoreCase);
+        return s;
+    }
+
+    private static void RenderPlainFallback(BlockCollection blocks, string raw)
+    {
+        var withBreaks = Regex.Replace(raw, @"</(p|div|h[1-6]|li|tr|article|section|pre|blockquote)>|<br\s*/?>", "\n", RegexOptions.IgnoreCase);
+        var stripped = Regex.Replace(withBreaks, @"<[^>]+>", "");
+        var decoded = WebUtility.HtmlDecode(stripped);
+        var lines = decoded.Split('\n');
+        var added = false;
+        foreach (var line in lines)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0) continue;
+            blocks.Add(new Paragraph(new Run(trimmed)) { Margin = new Thickness(0, 3, 0, 8) });
+            added = true;
+        }
+        if (!added)
+            blocks.Add(new Paragraph(new Run("Empty note.")));
     }
 
     private static void AddBlocks(BlockCollection blocks, XElement element)
