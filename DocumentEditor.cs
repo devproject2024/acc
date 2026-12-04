@@ -559,17 +559,15 @@ private void Print()
         {
             PageWidth = dialog.PrintableAreaWidth,
             PageHeight = dialog.PrintableAreaHeight,
-            PagePadding = new Thickness(44),
+            PagePadding = new Thickness(36),
             ColumnWidth = double.PositiveInfinity,
-            Background = Brushes.White,
-            Foreground = Brushes.Black,
-            FontFamily = new FontFamily(new Uri("pack://application:,,,/"), "./Fonts/#Inter"),
-            FontSize = 14
+            Background = Brushes.White
         };
         var range = new TextRange(copy.ContentStart, copy.ContentEnd);
         range.Load(stream, DataFormats.Rtf);
-        // Force crisp black ink on white paper even when exporting from Dark Mode
+// Force crisp black ink on white paper even when exporting from Dark Mode
         range.ApplyPropertyValue(TextElement.ForegroundProperty, Brushes.Black);
+        dialog.PrintDocument(((IDocumentPaginatorSource)copy).DocumentPaginator, title.Text);
         var titleBlock = new Paragraph(new Run(title.Text))
         {
             FontSize = 24,
