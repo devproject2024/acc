@@ -44,7 +44,6 @@ internal sealed class DocumentEditor : DockPanel
         this.saveImage = saveImage;
         lastTitle = note.Title;
 
-        // --- Top Breadcrumb + Action Header (Notatify / SlothUI style) ---
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         var actions = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
         SetDock(actions, Dock.Right);
@@ -90,7 +89,6 @@ internal sealed class DocumentEditor : DockPanel
         SetDock(header, Dock.Top);
         Children.Add(header);
 
-        // --- Formatting Ribbon (SlothUI / Google Docs inspired) ---
         var toolbar = new Border
         {
             CornerRadius = new CornerRadius(10),
@@ -105,7 +103,6 @@ internal sealed class DocumentEditor : DockPanel
         SetDock(toolbar, Dock.Top);
         Children.Add(toolbar);
 
-        // --- RichTextBox Document Canvas ---
         editor = new RichTextBox
         {
             Document = Load(note),
@@ -124,10 +121,8 @@ internal sealed class DocumentEditor : DockPanel
         editor.Document.PagePadding = new Thickness(8);
         editor.Document.LineHeight = 26;
 
-        // --- Floating Dark Selection Toolbar (Notatify style) ---
         selectionPopup = BuildSelectionPopup();
 
-        // Populate Ribbon Controls
         Command(ribbon, "↶", ApplicationCommands.Undo, "Undo · Ctrl+Z");
         Command(ribbon, "↷", ApplicationCommands.Redo, "Redo · Ctrl+Y");
         Button(ribbon, "Print", Print, "Print or Save as PDF");
@@ -190,7 +185,6 @@ internal sealed class DocumentEditor : DockPanel
         Button(ribbon, "Image", InsertFile, "Insert image from disk");
         Button(ribbon, "Paste Img", () => { if (Clipboard.GetImage() is BitmapSource image) AddImage(Encode(image)); }, "Paste image from clipboard");
 
-        // Header Right Actions
         Button(actions, "Outline", ToggleOutline, "Show/Hide document outline");
         Button(actions, "Capture", async () =>
         {
@@ -203,7 +197,6 @@ internal sealed class DocumentEditor : DockPanel
         Button(actions, "Export PDF", Print, "Export the exact rendered note as a PDF (choose Microsoft Print to PDF)");
         Button(actions, "Save", Save, "Save note · Ctrl+S");
 
-        // --- Body Split: Document Outline (Left) + Paper Sheet (Center) ---
         var workspace = new Grid();
         outlineColumn = new ColumnDefinition { Width = new GridLength(196) };
         workspace.ColumnDefinitions.Add(outlineColumn);
@@ -546,30 +539,6 @@ internal sealed class DocumentEditor : DockPanel
         using var stream = new MemoryStream(bytes);
         var source = new BitmapImage();
         source.BeginInit(); source.StreamSource = stream; source.CacheOption = BitmapCacheOption.OnLoad; source.EndInit();
-        var image = new Image { Source = source, Width = Math.Min(640, source.Width), Stretch = Stretch.Uniform };
-        new InlineUIContainer(image, editor.CaretPosition);
-        saveImage(bytes);
-        changed = true;
-        editor.Focus();
-    }
-
-    private void Print()
-    {
-        var dialog = new PrintDialog();
-        if (dialog.ShowDialog() != true) return;
-        using var stream = new MemoryStream();
-        new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd).Save(stream, DataFormats.Rtf);
-        stream.Position = 0;
-        var copy = new FlowDocument { PageWidth = dialog.PrintableAreaWidth, PageHeight = dialog.PrintableAreaHeight, PagePadding = new Thickness(36), ColumnWidth = double.PositiveInfinity };
-        new TextRange(copy.ContentStart, copy.ContentEnd).Load(stream, DataFormats.Rtf);
-        dialog.PrintDocument(((IDocumentPaginatorSource)copy).DocumentPaginator, title.Text);
-    }
-
-    private void AddImage(byte[] bytes)
-    {
-        using var stream = new MemoryStream(bytes);
-        var source = new BitmapImage();
-        source.BeginInit(); source.StreamSource = stream; source.CacheOption = BitmapCacheOption.OnLoad; source.EndInit();
         source.Freeze();
         var image = new Image { Source = source, MaxWidth = 760, Stretch = Stretch.Uniform };
         RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
@@ -598,14 +567,17 @@ internal sealed class DocumentEditor : DockPanel
             FontSize = 14
         };
         new TextRange(copy.ContentStart, copy.ContentEnd).Load(stream, DataFormats.Rtf);
-        // Add note title header at the top of the exported PDF
-        copy.Blocks.InsertBefore(copy.Blocks.FirstBlock, new Paragraph(new Run(title.Text))
+        var titleBlock = new Paragraph(new Run(title.Text))
         {
             FontSize = 24,
             FontWeight = FontWeights.Bold,
             Foreground = Brushes.Black,
             Margin = new Thickness(0, 0, 0, 14)
-        });
+        };
+        if (copy.Blocks.FirstBlock is not null)
+            copy.Blocks.InsertBefore(copy.Blocks.FirstBlock, titleBlock);
+        else
+            copy.Blocks.Add(titleBlock);
         dialog.PrintDocument(((IDocumentPaginatorSource)copy).DocumentPaginator, title.Text);
     }
 }
