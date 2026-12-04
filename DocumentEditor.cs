@@ -99,7 +99,7 @@ internal sealed class DocumentEditor : DockPanel
             BorderThickness = new Thickness(1)
         };
         toolbar.SetResourceReference(BackgroundProperty, "Card");
-        toolbar.SetResourceReference(BorderBrushProperty, "Line");
+        toolbar.SetResourceReference(Border.BorderBrushProperty, "Line");
         var ribbon = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
         toolbar.Child = ribbon;
         SetDock(toolbar, Dock.Top);
@@ -219,7 +219,7 @@ internal sealed class DocumentEditor : DockPanel
             Child = outlineScroll
         };
         outlinePanel.SetResourceReference(BackgroundProperty, "Card");
-        outlinePanel.SetResourceReference(BorderBrushProperty, "Line");
+        outlinePanel.SetResourceReference(Border.BorderBrushProperty, "Line");
         workspace.Children.Add(outlinePanel);
 
         var canvas = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(18, 14, 18, 0) };
