@@ -1,0 +1,18 @@
+name: Windows Diagnostics
+on: [workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build Diagnostics for Windows x64
+        run: dotnet publish Diagnostics/TradingWorkspace.Diagnostics.csproj -c Release -r win-x64 --self-contained true -o publish-diagnostics
+      - name: Publish Diagnostics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create diagnostics-v0.1.0 ./publish-diagnostics/TradingWorkspace.Diagnostics.exe --target "${{ github.sha }}" --title "Trading Workspace Windows Diagnostics 0.1.0" --prerelease --notes "Download the Diagnostics executable. Keep Trading Workspace running and copy the diagnostics key into the Chrome Diagnostics extension."
