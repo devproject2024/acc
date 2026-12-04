@@ -45,6 +45,13 @@ internal static class RichNote
     {
         var s = Regex.Replace(raw, @"[\x00-\x08\x0B\x0C\x0E-\x1F]", "");
         s = s.Replace("&nbsp;", " ");
+        // Convert ChatGPT raw widget DSL tags (<box>, <card>, <popover>, <text>, sandbox images) into clean rendered blocks
+        s = Regex.Replace(s, @"<p>\s*&lt;/?(box|card|row|col|spacer|icon|popover|popover-trigger|caption)\b[^&]*&gt;\s*</p>", "", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"&lt;text\b[^&]*&gt;(.*?)&lt;/text&gt;", "<strong>$1</strong>", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        s = Regex.Replace(s, @"&lt;popover-content\b[^&]*&gt;(.*?)&lt;/popover-content&gt;", "</p><div data-callout=\"true\"><p>$1</p></div><p>", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        s = Regex.Replace(s, @"&lt;/?(box|card|row|col|spacer|icon|popover|popover-trigger|caption)\b[^&]*&gt;", "", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"!\[([^\]]+)\]\(sandbox:[^)]+\)", "<em>[Chart: $1]</em>", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\[([^\]]+)\]\(sandbox:[^)]+\)", "<em>[$1]</em>", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)", "&amp;");
         s = Regex.Replace(s, @"<br\s*>", "<br/>", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"<hr\s*>", "<hr/>", RegexOptions.IgnoreCase);
