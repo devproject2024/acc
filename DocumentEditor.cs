@@ -558,7 +558,7 @@ internal sealed class DocumentEditor : DockPanel
 
         {
 
-            codeEditor.Text = "";
+            if (codeEditor is not null) codeEditor.Text = "";
 
             changed = true;
 
@@ -1104,7 +1104,7 @@ internal sealed class DocumentEditor : DockPanel
 
                 btn.SetResourceReference(BackgroundProperty, "Card");
 
-                btn.SetResourceReference(ForegroundProperty, "Ink");
+                btn.SetResourceReference(Control.ForegroundProperty, "Ink");
 
             }
 
