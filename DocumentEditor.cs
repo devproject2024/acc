@@ -548,7 +548,7 @@ internal sealed class DocumentEditor : DockPanel
         editor.Focus();
     }
 
-    private void Print()
+private void Print()
     {
         var dialog = new PrintDialog();
         if (dialog.ShowDialog() != true) return;
@@ -566,7 +566,10 @@ internal sealed class DocumentEditor : DockPanel
             FontFamily = new FontFamily(new Uri("pack://application:,,,/"), "./Fonts/#Inter"),
             FontSize = 14
         };
-        new TextRange(copy.ContentStart, copy.ContentEnd).Load(stream, DataFormats.Rtf);
+        var range = new TextRange(copy.ContentStart, copy.ContentEnd);
+        range.Load(stream, DataFormats.Rtf);
+        // Force crisp black ink on white paper even when exporting from Dark Mode
+        range.ApplyPropertyValue(TextElement.ForegroundProperty, Brushes.Black);
         var titleBlock = new Paragraph(new Run(title.Text))
         {
             FontSize = 24,
@@ -579,5 +582,4 @@ internal sealed class DocumentEditor : DockPanel
         else
             copy.Blocks.Add(titleBlock);
         dialog.PrintDocument(((IDocumentPaginatorSource)copy).DocumentPaginator, title.Text);
-    }
-}
+    }}
